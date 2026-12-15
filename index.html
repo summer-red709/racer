@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>公路狂飙</title>
+<meta name="theme-color" content="#e4e6e8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101215" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="公路狂飙">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#e4e6e8;--fg:#16181b;--key:#f7f8f9;--line:#c3c7cc;--paint:#a86f00;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101215;--fg:#eceef0;--key:#1d2024;--line:#33373d;--paint:#ffc400}}
+:root[data-theme="dark"]{--bg:#101215;--fg:#eceef0;--key:#1d2024;--line:#33373d;--paint:#ffc400}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;height:100%;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overscroll-behavior:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+#stage{flex:1 1 0;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;padding:10px 10px 0;box-sizing:border-box}
+canvas{display:block;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.35)}
+.pad{display:flex;gap:12px;width:100%;max-width:420px;padding:12px;box-sizing:border-box}
+.pad button{flex:1;height:64px;border:1px solid var(--line);border-radius:18px;background:var(--key);color:var(--paint);display:grid;place-items:center;cursor:pointer;transition:transform .08s}
+.pad button:active{transform:scale(.95)}
+.pad button:focus-visible{outline:3px solid var(--paint);outline-offset:2px}
+.pad .mute{flex:0 0 60px}
+.mute .x{display:none}
+.mute.off .x{display:inline}
+.mute.off .w{display:none}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" role="img" aria-label="赛车游戏画面"></canvas></div>
+<div class="pad">
+  <button type="button" id="l" aria-label="向左换道"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M15 4 7 12l8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button type="button" id="m" class="mute" aria-label="声音开关" aria-pressed="false"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="w" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="x" d="M17 9l5 6M22 9l-5 6"/></svg></button>
+  <button type="button" id="r" aria-label="向右换道"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M9 4l8 8-8 8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+</div>
+<script>
+(()=>{
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),stage=document.getElementById('stage');
+cv.width=720;cv.height=1280;ctx.scale(2,2);
+if(!ctx.roundRect)ctx.roundRect=function(x,y,w,h){this.rect(x,y,w,h)};
+const W=360,H=640,RX=30,RW=300,LW=100,PY=500;
+const laneX=i=>RX+LW*(i+.5);
+const COL=['#d9342b','#f2b01e','#8e5bd6','#13a58a','#e8eef2','#ef7d22'];
+const FONT='system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+let best=0;try{best=+localStorage.getItem('racer-best')||0}catch(e){}
+let state='ready',lane=1,px=laneX(1),speed=0,dist=0,cars=[],gap=0,off=0,overAt=0,shake=0,last=0,isBest=false;
+
+function fit(){const w=stage.clientWidth-20,h=stage.clientHeight-10,k=Math.max(.1,Math.min(w/W,h/H));cv.style.width=W*k+'px';cv.style.height=H*k+'px'}
+addEventListener('resize',fit);fit();
+
+const T=(s,x,y,z,c,w)=>{ctx.fillStyle=c;ctx.font=(w||'normal')+' '+z+'px '+FONT;ctx.fillText(s,x,y)};
+
+let ac=null,eng=null,muted=false;
+function initAudio(){
+  if(ac)return;
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+    ac=new AC();
+    const o1=ac.createOscillator(),o2=ac.createOscillator(),lp=ac.createBiquadFilter(),tr=ac.createGain(),v=ac.createGain(),lfo=ac.createOscillator(),ld=ac.createGain();
+    o1.type='sawtooth';o2.type='square';lp.type='lowpass';lp.Q.value=2;
+    tr.gain.value=.07;v.gain.value=0;lfo.frequency.value=24;ld.gain.value=.025;
+    lfo.connect(ld);ld.connect(tr.gain);
+    o1.connect(lp);o2.connect(lp);lp.connect(tr);tr.connect(v);v.connect(ac.destination);
+    o1.start();o2.start();lfo.start();
+    eng={o1,o2,lp,v};
+  }catch(e){ac=null}
+}
+function unlock(){initAudio();if(ac&&ac.state==='suspended')ac.resume()}
+function engineSnd(on){
+  if(!ac||!eng)return;
+  const t=ac.currentTime;
+  eng.o1.frequency.setTargetAtTime(90+speed*.3,t,.05);
+  eng.o2.frequency.setTargetAtTime(45+speed*.15,t,.05);
+  eng.lp.frequency.setTargetAtTime(700+speed*2,t,.05);
+  eng.v.gain.setTargetAtTime(on&&!muted?1:0,t,.08);
+}
+function crashSnd(){
+  if(!ac||muted)return;
+  const t=ac.currentTime,n=Math.floor(ac.sampleRate*.7),buf=ac.createBuffer(1,n,ac.sampleRate),d=buf.getChannelData(0);
+  for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*(1-i/n);
+  const s=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain();
+  s.buffer=buf;f.type='lowpass';f.frequency.setValueAtTime(2600,t);f.frequency.exponentialRampToValueAtTime(180,t+.6);
+  g.gain.setValueAtTime(.7,t);g.gain.exponentialRampToValueAtTime(.001,t+.65);
+  s.connect(f);f.connect(g);g.connect(ac.destination);s.start(t);
+  [['triangle',220,50,.7,.45],['square',420,300,.15,.15]].forEach(([type,a,b,vol,len])=>{
+    const o=ac.createOscillator(),og=ac.createGain();
+    o.type=type;o.frequency.setValueAtTime(a,t);o.frequency.exponentialRampToValueAtTime(b,t+len);
+    og.gain.setValueAtTime(vol,t);og.gain.exponentialRampToValueAtTime(.001,t+len);
+    o.connect(og);og.connect(ac.destination);o.start(t);o.stop(t+len+.05);
+  });
+}
+
+function start(){state='play';lane=1;px=laneX(1);speed=240;dist=0;cars=[];gap=300;shake=0;isBest=false}
+function press(d){
+  unlock();
+  if(state==='play'){lane=Math.max(0,Math.min(2,lane+d));return}
+  if(state==='over'&&performance.now()-overAt<600)return;
+  start();
+}
+function spawn(l){cars.push({l,y:-90,v:40+Math.random()*80,c:COL[Math.floor(Math.random()*COL.length)],k:(r=>r<.45?0:r<.8?1:2)(Math.random())})}
+function crash(){
+  state='over';overAt=performance.now();shake=.45;crashSnd();
+  const s=Math.floor(dist);isBest=s>best;
+  if(isBest){best=s;try{localStorage.setItem('racer-best',s)}catch(e){}}
+}
+function update(dt){
+  shake=Math.max(0,shake-dt);
+  off=(off+(state==='play'?speed:state==='ready'?110:0)*dt)%160;
+  engineSnd(state==='play');
+  if(state!=='play')return;
+  speed=Math.min(640,240+dist*.9);
+  dist+=speed*dt/30;
+  px+=(laneX(lane)-px)*Math.min(1,dt*14);
+  gap-=speed*dt;
+  if(gap<=0){
+    const a=Math.floor(Math.random()*3),two=dist>60&&Math.random()<Math.min(.4,dist/800);
+    spawn(a);
+    if(two)spawn((a+1+Math.floor(Math.random()*2))%3);
+    gap=220+speed*.2+Math.random()*150+(two?100:0);
+  }
+  for(const c of cars)c.y+=(speed-c.v)*dt;
+  cars=cars.filter(c=>c.y<H+100);
+  for(const c of cars)if(Math.abs(c.y-PY)<(c.k===2?76:70)&&Math.abs(laneX(c.l)-px)<38){crash();break}
+}
+
+const sh=(c,a)=>{const n=parseInt(c.slice(1),16),f=v=>Math.max(0,Math.min(255,v+a));return 'rgb('+f(n>>16)+','+f((n>>8)&255)+','+f(n&255)+')'};
+const poly=p=>{ctx.beginPath();ctx.moveTo(p[0],p[1]);for(let i=2;i<p.length;i+=2)ctx.lineTo(p[i],p[i+1]);ctx.closePath()};
+// kind: 0 轿车 / 1 SUV / 2 厢式货车；pl: 玩家的跑车
+function car(x,y,col,rot,kind,pl){
+  const L=kind===2?96:84,h=L/2,wf=kind===0?-22:kind===1?-20:-34;
+  ctx.save();ctx.translate(x,y);ctx.rotate(rot||0);
+  // 车灯照亮前方路面
+  let g=ctx.createLinearGradient(0,-h,0,-h-70);
+  g.addColorStop(0,'rgba(255,246,205,.26)');g.addColorStop(1,'rgba(255,246,205,0)');
+  ctx.fillStyle=g;poly([-17,-h,17,-h,34,-h-70,-34,-h-70]);ctx.fill();
+  // 地面阴影
+  ctx.fillStyle='rgba(0,0,0,.16)';ctx.beginPath();ctx.roundRect(-27,-h+4,56,L+4,16);ctx.fill();
+  ctx.fillStyle='rgba(0,0,0,.22)';ctx.beginPath();ctx.roundRect(-24,-h+7,50,L-2,13);ctx.fill();
+  // 轮胎
+  ctx.fillStyle='#0a0b0d';
+  for(const wy of [-h+12,h-32])for(const wx of [-26,19]){ctx.beginPath();ctx.roundRect(wx,wy,7,20,3);ctx.fill()}
+  // 车身
+  g=ctx.createLinearGradient(-23,0,23,0);
+  g.addColorStop(0,sh(col,-50));g.addColorStop(.3,sh(col,18));g.addColorStop(.5,sh(col,34));g.addColorStop(.75,col);g.addColorStop(1,sh(col,-55));
+  ctx.fillStyle=g;
+  ctx.beginPath();ctx.moveTo(-14,-h);ctx.lineTo(14,-h);
+  ctx.bezierCurveTo(20,-h,23,-h+8,23,-h+22);ctx.lineTo(23,h-22);
+  ctx.bezierCurveTo(23,h-6,20,h,14,h);ctx.lineTo(-14,h);
+  ctx.bezierCurveTo(-20,h,-23,h-6,-23,h-22);ctx.lineTo(-23,-h+22);
+  ctx.bezierCurveTo(-23,-h+8,-20,-h,-14,-h);ctx.closePath();
+  ctx.fill();ctx.strokeStyle='rgba(0,0,0,.45)';ctx.lineWidth=1;ctx.stroke();
+  // 引擎盖折线与高光
+  ctx.strokeStyle='rgba(0,0,0,.16)';ctx.lineWidth=.8;
+  ctx.beginPath();ctx.moveTo(-9,-h+5);ctx.lineTo(-10,wf-1);ctx.moveTo(9,-h+5);ctx.lineTo(10,wf-1);ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.2)';ctx.beginPath();ctx.ellipse(-5,-h+(wf+h)/2,3,(wf+h)/2-5,0,0,7);ctx.fill();
+  // 玻璃
+  g=ctx.createLinearGradient(-17,wf,17,wf+40);g.addColorStop(0,'#0f1a24');g.addColorStop(1,'#2b3f52');
+  ctx.fillStyle=g;
+  if(kind===0)poly([-14,-22,14,-22,17,-9,17,9,14,20,-14,20,-17,9,-17,-9]);
+  else if(kind===1)poly([-14,-20,14,-20,17,-8,17,22,14,29,-14,29,-17,22,-17,-8]);
+  else poly([-14,-34,14,-34,17,-22,-17,-22]);
+  ctx.fill();ctx.strokeStyle='rgba(0,0,0,.5)';ctx.lineWidth=.8;ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,.24)';poly([-12,wf+1.5,-3,wf+1.5,-8,wf+11,-14,wf+11]);ctx.fill();
+  // 车顶
+  g=ctx.createLinearGradient(-14,0,14,0);g.addColorStop(0,sh(col,-25));g.addColorStop(.45,sh(col,38));g.addColorStop(1,sh(col,-30));
+  ctx.fillStyle=g;ctx.beginPath();
+  if(kind===0)ctx.roundRect(-14,-10,28,19,5);
+  else if(kind===1)ctx.roundRect(-14,-8,28,30,5);
+  else ctx.roundRect(-21,-22,42,68,6);
+  ctx.fill();ctx.strokeStyle='rgba(0,0,0,.35)';ctx.lineWidth=.8;ctx.stroke();
+  ctx.strokeStyle='rgba(0,0,0,.22)';ctx.beginPath();
+  if(kind===1){for(const s of [-9,9]){ctx.moveTo(s,-5);ctx.lineTo(s,19)}}
+  else if(kind===2){for(let ry=-8;ry<44;ry+=14){ctx.moveTo(-19,ry);ctx.lineTo(19,ry)}}
+  ctx.stroke();
+  // 玩家跑车的双条纹
+  if(pl){
+    ctx.fillStyle='rgba(255,255,255,.92)';
+    for(const [a,b] of [[-h+2,wf-1],[-10,9],[20,h-14]]){ctx.fillRect(-6,a,4,b-a);ctx.fillRect(2,a,4,b-a)}
+  }
+  // 后视镜
+  ctx.fillStyle=sh(col,-35);
+  for(const s of [-1,1]){ctx.beginPath();ctx.roundRect(s<0?-28.5:23.5,wf+8,5,7,2);ctx.fill()}
+  // 头灯与尾灯
+  ctx.fillStyle='#fffbe0';
+  for(const s of [-1,1]){ctx.beginPath();ctx.roundRect(s<0?-17:7,-h+2.5,10,4.5,2);ctx.fill()}
+  ctx.fillStyle='rgba(255,40,30,.28)';ctx.beginPath();ctx.roundRect(-21,h-9,42,10,4);ctx.fill();
+  ctx.fillStyle='#ff2a1d';
+  for(const s of [-1,1]){ctx.beginPath();ctx.roundRect(s<0?-18:8,h-6,10,4,1.5);ctx.fill()}
+  // 尾翼与排气管
+  if(pl){
+    ctx.fillStyle='#0d0f12';ctx.fillRect(-22,h-13,44,5);ctx.fillRect(-23,h-14,3,10);ctx.fillRect(20,h-14,3,10);
+    ctx.fillStyle='#6b7178';for(const s of [-9,9]){ctx.beginPath();ctx.arc(s,h+1.5,2.6,0,7);ctx.fill()}
+    ctx.fillStyle='#111';for(const s of [-9,9]){ctx.beginPath();ctx.arc(s,h+1.5,1.3,0,7);ctx.fill()}
+  }
+  ctx.restore();
+}
+function bg(){
+  ctx.fillStyle='#2f7a3e';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#2a7038';
+  for(let y=off-160;y<H;y+=160){ctx.fillRect(0,y,RX-8,80);ctx.fillRect(RX+RW+8,y,RX-8,80)}
+  ctx.fillStyle='#3a3c41';ctx.fillRect(RX,0,RW,H);
+  for(let y=off%80-80;y<H;y+=80){
+    ctx.fillStyle='#d9342b';ctx.fillRect(RX-8,y,8,40);ctx.fillRect(RX+RW,y,8,40);
+    ctx.fillStyle='#f4f4f4';ctx.fillRect(RX-8,y+40,8,40);ctx.fillRect(RX+RW,y+40,8,40);
+    ctx.fillStyle='rgba(255,255,255,.75)';
+    ctx.fillRect(RX+LW-2,y,4,40);ctx.fillRect(RX+LW*2-2,y,4,40);
+  }
+}
+function hud(){
+  ctx.fillStyle='rgba(0,0,0,.5)';ctx.beginPath();ctx.roundRect(10,10,W-20,42,12);ctx.fill();
+  ctx.textAlign='left';T('得分 '+Math.floor(dist),22,32,18,'#fff','bold');
+  ctx.textAlign='center';T(Math.round(speed*.4)+' km/h',W/2,32,14,'#ffc400','bold');
+  ctx.textAlign='right';T('最高 '+best,W-22,32,16,'#cfd4d9','normal');
+}
+function panel(h){ctx.fillStyle='rgba(12,14,17,.82)';ctx.beginPath();ctx.roundRect(36,190,W-72,h,22);ctx.fill();ctx.textAlign='center'}
+function draw(t){
+  ctx.save();
+  if(shake>0){const m=12*shake/.45;ctx.translate((Math.random()-.5)*m,(Math.random()-.5)*m)}
+  bg();
+  for(const c of cars)car(laneX(c.l),c.y,c.c,0,c.k,false);
+  car(px,PY,'#1e6bff',(laneX(lane)-px)*.004,0,true);
+  ctx.restore();
+  if(shake>0){ctx.fillStyle='rgba(255,70,50,'+(shake*.9)+')';ctx.fillRect(0,0,W,H)}
+  ctx.textBaseline='middle';
+  hud();
+  const blink=.55+.45*Math.sin(t/260);
+  if(state==='ready'){
+    panel(250);
+    T('公路狂飙',W/2,240,38,'#fff','800');
+    T('躲开前方的车，跑得越远越好',W/2,288,15,'#cfd4d9','normal');
+    T('点屏幕左半边向左，右半边向右',W/2,324,15,'#cfd4d9','normal');
+    T('键盘 ← → 也可以',W/2,350,13,'#8f979f','normal');
+    ctx.globalAlpha=blink;T('点击开始',W/2,402,24,'#ffc400','bold');ctx.globalAlpha=1;
+  }else if(state==='over'){
+    panel(220);
+    T('撞车了',W/2,238,36,'#fff','800');
+    T('本局 '+Math.floor(dist)+' 分',W/2,292,22,'#fff','bold');
+    T(isBest?'新纪录！':'最高纪录 '+best+' 分',W/2,330,16,isBest?'#ffc400':'#cfd4d9','bold');
+    ctx.globalAlpha=performance.now()-overAt>600?blink:.25;T('点击再来一局',W/2,380,22,'#ffc400','bold');ctx.globalAlpha=1;
+  }
+}
+function loop(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;update(dt);draw(t);requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+const mb=document.getElementById('m');
+mb.addEventListener('pointerdown',e=>{e.preventDefault();unlock();muted=!muted;mb.classList.toggle('off',muted);mb.setAttribute('aria-pressed',String(muted))});
+['pointerup','touchend','keydown'].forEach(ev=>addEventListener(ev,unlock,{passive:true}));
+document.addEventListener('visibilitychange',()=>{if(ac){if(document.hidden)ac.suspend();else ac.resume()}});
+const bind=(el,d)=>el.addEventListener('pointerdown',e=>{e.preventDefault();press(d)});
+bind(document.getElementById('l'),-1);bind(document.getElementById('r'),1);
+cv.addEventListener('pointerdown',e=>{e.preventDefault();const b=cv.getBoundingClientRect();press(e.clientX<b.left+b.width/2?-1:1)});
+addEventListener('keydown',e=>{
+  const k=e.code;
+  if(k==='ArrowLeft'||k==='KeyA')press(-1);
+  else if(k==='ArrowRight'||k==='KeyD')press(1);
+  else if((k==='Space'||k==='Enter')&&state!=='play')press(0);
+  else return;
+  e.preventDefault();
+});
+})();
+</script>
+<script>if("serviceWorker" in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));</script>
+</body>
+</html>
